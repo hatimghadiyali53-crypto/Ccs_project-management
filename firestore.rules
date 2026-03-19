@@ -1,0 +1,125 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    // Collection: employees
+    // Fields: uid, name, email, role, department, status, joinedAt
+    //
+    // Collection: tasks
+    // Fields: title, description, status, priority, assigneeId, projectId, createdAt, dueDate
+    //
+    // Collection: projects
+    // Fields: name, description, ownerId, createdAt
+    //
+    // Collection: leaveRequests
+    // Fields: employeeId, type, startDate, endDate, status, reason
+    // ===============================================================
+
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && 
+        (get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role == 'Admin' ||
+         (request.auth.token.email == "clearconceptssolutions@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isManager() {
+      return isAuthenticated() && get(/databases/$(database)/documents/employees/$(request.auth.uid)).data.role == 'Manager';
+    }
+
+    // Domain Validators
+    function isValidEmployee(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'status']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.role in ['Admin', 'Manager', 'Employee'] &&
+             data.status in ['Active', 'On Leave', 'Terminated'];
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll(['title', 'status', 'priority', 'projectId']) &&
+             data.title is string && data.title.size() > 0 && data.title.size() < 200 &&
+             data.status in ['Todo', 'In Progress', 'Review', 'Done'] &&
+             data.priority in ['Low', 'Medium', 'High', 'Urgent'] &&
+             (!('checklists' in data) || data.checklists is list) &&
+             (!('attachments' in data) || data.attachments is list) &&
+             (!('timeSpent' in data) || data.timeSpent is int) &&
+             (!('isTimerRunning' in data) || data.isTimerRunning is bool) &&
+             (!('timeEntries' in data) || data.timeEntries is list) &&
+             (!('comments' in data) || data.comments is list);
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['name', 'ownerId']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100;
+    }
+
+    function isValidLeaveRequest(data) {
+      return data.keys().hasAll(['employeeId', 'type', 'startDate', 'endDate', 'status']) &&
+             data.type in ['Sick', 'Vacation', 'Personal'] &&
+             data.status in ['Pending', 'Approved', 'Rejected'];
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['userId', 'title', 'message', 'type', 'read', 'createdAt']) &&
+             data.userId is string &&
+             data.type in ['task', 'leave', 'comment', 'system'] &&
+             data.read is bool;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll(['employeeId', 'date', 'startTime']) &&
+             data.employeeId is string &&
+             data.date is string &&
+             data.startTime is string;
+    }
+
+    // Rules
+    match /employees/{employeeId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && (isOwner(employeeId) || isAdmin()) && isValidEmployee(request.resource.data);
+      allow update: if isAuthenticated() && (isAdmin() || (isOwner(employeeId) && request.resource.data.role == resource.data.role)) && isValidEmployee(request.resource.data);
+    }
+
+    match /tasks/{taskId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidTask(request.resource.data);
+      allow update: if isAuthenticated() && isValidTask(request.resource.data);
+      allow delete: if isAuthenticated() && (isAdmin() || isManager());
+    }
+
+    match /projects/{projectId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidProject(request.resource.data);
+      allow update: if isAuthenticated() && (isAdmin() || isManager() || request.auth.uid == resource.data.ownerId) && isValidProject(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /leaveRequests/{requestId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && (isOwner(request.resource.data.employeeId) || isAdmin()) && isValidLeaveRequest(request.resource.data);
+      allow update: if isAuthenticated() && (isAdmin() || isManager() || isOwner(resource.data.employeeId)) && isValidLeaveRequest(request.resource.data);
+    }
+
+    match /attendance/{recordId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && (isOwner(request.resource.data.employeeId) || isAdmin()) && isValidAttendance(request.resource.data);
+      allow update: if isAuthenticated() && (isOwner(resource.data.employeeId) || isAdmin()) && isValidAttendance(request.resource.data);
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && isOwner(resource.data.userId);
+      allow create: if isAuthenticated() && isValidNotification(request.resource.data);
+      allow update: if isAuthenticated() && isOwner(resource.data.userId) && isValidNotification(request.resource.data);
+      allow delete: if isAuthenticated() && isOwner(resource.data.userId);
+    }
+  }
+}
